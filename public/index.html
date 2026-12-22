@@ -61,6 +61,41 @@
       </p>
     </section>
 
+    <section class="room-card" aria-label="ルーム">
+      <div class="room-card-header">
+        <div>
+          <p class="card-eyebrow">みんなで続ける場所</p>
+          <h2 id="room-title">公開フィード</h2>
+          <p id="room-description" class="card-description">ゼミ・勉強会・朝活など、招待した仲間だけのルームも作れます。</p>
+        </div>
+        <span id="room-badge" class="room-badge">公開中</span>
+      </div>
+      <div id="room-actions" class="room-actions" hidden>
+        <button id="copy-invite" type="button">招待リンクをコピー</button>
+        <button id="leave-room" class="secondary-button" type="button">公開フィードに戻る</button>
+      </div>
+      <div class="room-forms">
+        <form id="create-room-form" class="inline-form">
+          <input id="room-name-input" type="text" maxlength="40" placeholder="ルーム名（例：朝活ゼミ）" autocomplete="off" />
+          <button type="submit">ルームを作る</button>
+        </form>
+        <form id="join-room-form" class="inline-form">
+          <input id="room-code-input" type="text" maxlength="80" placeholder="招待コード／リンク" autocomplete="off" />
+          <button class="secondary-button" type="submit">参加する</button>
+        </form>
+      </div>
+      <p id="room-message" class="room-message" hidden></p>
+    </section>
+
+    <section class="stats-card" aria-label="あなたの記録">
+      <div>
+        <p class="card-eyebrow">あなたの記録</p>
+        <h2><span id="streak-count">0</span>日連続宣言中</h2>
+        <p id="stats-summary" class="card-description">今日宣言すると、ここに記録が育ちます。</p>
+      </div>
+      <button id="share-card-button" class="secondary-button" type="button">達成カードを作る</button>
+    </section>
+
     <form id="post-form" class="post-form">
       <input
         id="username-input"
@@ -85,6 +120,15 @@
     </form>
 
     <ul id="post-list" class="post-list"></ul>
+
+    <section class="pricing-card" aria-label="グループプラン">
+      <p class="card-eyebrow">グループで使う人へ</p>
+      <h2>みんたつ グループプラン</h2>
+      <p class="pricing-price">月額980円<span>（予定・10人まで）</span></p>
+      <p class="card-description">週間レポート、達成率の集計、リマインドを準備中です。使ってみたい主催者の声を集めています。</p>
+      <button id="pricing-interest" type="button">興味あり</button>
+      <p id="pricing-message" class="room-message" hidden></p>
+    </section>
 
     <footer class="app-footer">
       <div class="mascot-row footer-mascot-row">

@@ -1,7 +1,7 @@
 // みんたつのサービスワーカー。
 // 常にネットワーク優先(デプロイが即反映される)で、オフライン時だけキャッシュに落ちる。
 // APIはキャッシュしない(タイムラインは常に最新を取りに行く)。
-const CACHE_NAME = 'mintatsu-v1';
+const CACHE_NAME = 'mintatsu-v2';
 const STATIC_ASSETS = [
   '/',
   '/style.css',

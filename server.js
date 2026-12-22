@@ -22,6 +22,20 @@ const LIKES_KEY = 'sns:likes';
 const SHARES_KEY = 'sns:shares';
 const REPORTS_KEY = 'sns:reports';
 const INDEX_KEY = 'sns:posts:index';
+// 招待制ルーム。招待コードそのものは保存せず、ハッシュをキーにしてメタ情報を持つ
+const ROOMS_KEY = 'sns:rooms';
+const MAX_ROOM_NAME_LENGTH = 40;
+// 個人を特定しない日別イベントカウンタ(マネタイズ検証用の最小計測)
+const EVENTS_KEY = 'sns:events';
+const ALLOWED_EVENTS = new Set([
+  'room_created',
+  'room_joined',
+  'declaration_created',
+  'room_declaration_created',
+  'all_done',
+  'share_card_created',
+  'pricing_interest',
+]);
 // この回数通報された投稿は自動で非表示にする(アプリストアのUGCポリシー対応)
 const REPORT_HIDE_THRESHOLD = 3;
 // 返信も投稿と同じハッシュ(POSTS_KEY)に保存し、親投稿ごとの並び順だけを
@@ -114,7 +128,8 @@ app.get('/', (req, res) => {
 // ブラウザで開いた人はタイムライン上の該当投稿へリダイレクトする。
 app.get('/post/:id', async (req, res) => {
   const post = await redis.hget(POSTS_KEY, req.params.id);
-  if (!post || post.hidden) {
+  // ルーム内投稿は招待コードなしで内容が漏れないよう、OGPにも出さずトップへ戻す
+  if (!post || post.hidden || post.roomHash) {
     return res.redirect('/');
   }
 
@@ -205,10 +220,48 @@ function isOwner(post, req) {
   return false;
 }
 
-// ownerTokenHashは投稿者本人しか持たない秘密情報なので、外部に返すレスポンスからは必ず除外する
+// ownerTokenHashとroomHashは秘密情報なので、外部に返すレスポンスからは必ず除外する
 function toPublicPost(post, likes, shares) {
-  const { ownerTokenHash, ...publicPost } = post;
-  return { ...publicPost, likes: likes || 0, shares: shares || 0 };
+  const { ownerTokenHash, roomHash, ...publicPost } = post;
+  return { ...publicPost, inRoom: Boolean(roomHash), likes: likes || 0, shares: shares || 0 };
+}
+
+// ---- 招待制ルーム ----
+// 招待コードは「知っている人だけが入れる」鍵。サーバーにはコード自体を保存せず、
+// サーバー秘密を混ぜたハッシュだけを保存する(コードは作成時に一度だけ返す)。
+function normalizeRoomCode(raw) {
+  if (typeof raw !== 'string') return '';
+  const code = raw.trim();
+  return /^[A-Za-z0-9_-]{8,32}$/.test(code) ? code : '';
+}
+
+function roomHashForCode(code) {
+  return hashToken(`room:${code}:${TRIP_SALT}`);
+}
+
+async function resolveRoom(rawCode) {
+  const code = normalizeRoomCode(rawCode);
+  if (!code) return null;
+  const hash = roomHashForCode(code);
+  const room = await redis.hget(ROOMS_KEY, hash);
+  return room ? { code, hash, room } : null;
+}
+
+function requestRoomCode(req) {
+  return req.get('X-Room-Code') || (req.body && req.body.roomCode) || req.query.room || '';
+}
+
+// ルーム内投稿への操作は、招待コードを知っている場合だけ許可する
+function canAccessPost(post, req) {
+  if (!post.roomHash) return true;
+  const code = normalizeRoomCode(requestRoomCode(req));
+  return Boolean(code && roomHashForCode(code) === post.roomHash);
+}
+
+async function recordEvent(event) {
+  if (!ALLOWED_EVENTS.has(event)) return;
+  const field = `${jstDateString(Date.now())}:${event}`;
+  await redis.hincrby(EVENTS_KEY, field, 1).catch(() => {});
 }
 
 // 名前欄の共通処理。「名前#合言葉」形式ならトリップを生成する(合言葉自体は保存しない)
@@ -281,33 +334,96 @@ function validateTasksInput(body) {
   return { ...parsed, tasks: lines.map((text) => ({ text, done: false })) };
 }
 
+// ルーム作成。招待コードはこのレスポンスでのみ返す(サーバーにはハッシュだけ保存)
+app.post('/api/rooms', async (req, res) => {
+  const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+  if (!name || name.length > MAX_ROOM_NAME_LENGTH) {
+    return res.status(400).json({ error: `ルーム名は1〜${MAX_ROOM_NAME_LENGTH}文字で入力してください。` });
+  }
+  const code = crypto.randomBytes(9).toString('base64url');
+  const room = { name, createdAt: Date.now() };
+  await redis.hset(ROOMS_KEY, { [roomHashForCode(code)]: room });
+  await recordEvent('room_created');
+  res.status(201).json({ code, name, invitePath: `/?room=${encodeURIComponent(code)}` });
+});
+
+// 招待コードの確認(ルーム名だけ返す)
+app.get('/api/rooms/:code', async (req, res) => {
+  const resolved = await resolveRoom(req.params.code);
+  if (!resolved) {
+    return res.status(404).json({ error: 'ルームが見つかりません。招待リンクを確認してください。' });
+  }
+  res.json({ name: resolved.room.name, createdAt: resolved.room.createdAt });
+});
+
+// 個人を特定しない最小計測。許可リスト外のイベントは受け付けない
+app.post('/api/events', async (req, res) => {
+  const event = req.body && req.body.event;
+  if (!ALLOWED_EVENTS.has(event)) {
+    return res.status(400).json({ error: '不明なイベントです。' });
+  }
+  await recordEvent(event);
+  res.status(202).json({ ok: true });
+});
+
 app.get('/api/posts', async (req, res) => {
   const { date, isToday } = resolveViewDate(req.query.date);
   const dayStart = jstDayStartUtc(date);
-  const view = { date, isToday };
+
+  // ルーム指定時は招待コードが正しい場合だけ、そのルームの投稿を返す。
+  // 指定なしの公開フィードにはルーム内投稿を混ぜない。
+  let roomContext = null;
+  if (req.query.room) {
+    roomContext = await resolveRoom(req.query.room);
+    if (!roomContext) {
+      return res.status(404).json({ error: 'ルームが見つかりません。招待リンクを確認してください。' });
+    }
+  }
+  const view = {
+    date,
+    isToday,
+    room: roomContext ? { name: roomContext.room.name } : null,
+  };
 
   // その日(JST)に作られた投稿だけをスコア(createdAt)で絞り込み、新しい順に返す
-  const ids = (await redis.zrange(INDEX_KEY, dayStart, dayStart + DAY_MS - 1, { byScore: true })).reverse();
+  const candidateIds = (await redis.zrange(INDEX_KEY, dayStart, dayStart + DAY_MS - 1, { byScore: true })).reverse();
+  if (candidateIds.length === 0) {
+    return res.json({ ...view, posts: [] });
+  }
+
+  const candidatePosts = await Promise.all(candidateIds.map((id) => redis.hget(POSTS_KEY, id)));
+  const visibleRoots = candidateIds
+    .map((id, i) => ({ id, post: candidatePosts[i] }))
+    .filter(({ post }) => {
+      if (!post || post.hidden) return false;
+      return roomContext ? post.roomHash === roomContext.hash : !post.roomHash;
+    });
+  const ids = visibleRoots.map(({ id }) => id);
   if (ids.length === 0) {
     return res.json({ ...view, posts: [] });
   }
 
   // 各投稿の返信IDを取得し、本体・いいね数は投稿と返信をまとめて一括で引く
   const replyIdLists = await Promise.all(ids.map((id) => redis.zrange(replyIndexKey(id), 0, -1)));
-  const allIds = [...ids, ...replyIdLists.flat()];
-
-  const [postsData, likesData, sharesData] = await Promise.all([
-    Promise.all(allIds.map((id) => redis.hget(POSTS_KEY, id))),
-    Promise.all(allIds.map((id) => redis.hget(LIKES_KEY, id))),
-    Promise.all(allIds.map((id) => redis.hget(SHARES_KEY, id))),
+  const rootPostById = new Map(visibleRoots.map(({ id, post }) => [id, post]));
+  const replyIds = replyIdLists.flat();
+  const [replyPostsData, likesData, sharesData] = await Promise.all([
+    Promise.all(replyIds.map((id) => redis.hget(POSTS_KEY, id))),
+    Promise.all([...ids, ...replyIds].map((id) => redis.hget(LIKES_KEY, id))),
+    Promise.all([...ids, ...replyIds].map((id) => redis.hget(SHARES_KEY, id))),
+  ]);
+  const allIds = [...ids, ...replyIds];
+  const postsById = new Map([
+    ...ids.map((id) => [id, rootPostById.get(id)]),
+    ...replyIds.map((id, i) => [id, replyPostsData[i]]),
   ]);
 
   // 通報で非表示になった投稿・返信は一覧から除外する
   const publicById = new Map(
-    allIds.map((id, i) => [
-      id,
-      postsData[i] && !postsData[i].hidden ? toPublicPost(postsData[i], likesData[i], sharesData[i]) : null,
-    ])
+    allIds.map((id, i) => {
+      const post = postsById.get(id);
+      return [id, post && !post.hidden ? toPublicPost(post, likesData[i], sharesData[i]) : null];
+    })
   );
 
   const posts = ids
@@ -328,12 +444,21 @@ app.post('/api/posts', async (req, res) => {
     return res.status(400).json({ error: input.error });
   }
 
+  let roomContext = null;
+  if (req.body.roomCode) {
+    roomContext = await resolveRoom(req.body.roomCode);
+    if (!roomContext) {
+      return res.status(404).json({ error: 'ルームが見つかりません。招待リンクを確認してください。' });
+    }
+  }
+
   const id = crypto.randomUUID();
   const ownerToken = crypto.randomUUID();
   const post = {
     id,
     username: input.username,
     ...(input.trip ? { trip: input.trip } : {}),
+    ...(roomContext ? { roomHash: roomContext.hash } : {}),
     tasks: input.tasks,
     createdAt: Date.now(),
     ownerTokenHash: hashToken(ownerToken),
@@ -345,6 +470,7 @@ app.post('/api/posts', async (req, res) => {
     redis.hset(SHARES_KEY, { [id]: 0 }),
     redis.zadd(INDEX_KEY, { score: post.createdAt, member: id }),
   ]);
+  await recordEvent(roomContext ? 'room_declaration_created' : 'declaration_created');
 
   // 削除時の本人確認に使うトークンは、この作成レスポンスでのみ平文で返す
   res.status(201).json({ ...toPublicPost(post, 0, 0), ownerToken });
@@ -365,6 +491,10 @@ app.post('/api/posts/:id/replies', async (req, res) => {
   // フラットにぶら下げる(インデックスはrootのIDで一本化)。
   // 古いデータにはrootIdがないため、その場合はparentIdが大元の投稿を指している。
   const rootId = parent.parentId ? parent.rootId || parent.parentId : parent.id;
+  const rootPost = rootId === parent.id ? parent : await redis.hget(POSTS_KEY, rootId);
+  if (!rootPost || !canAccessPost(rootPost, req)) {
+    return res.status(403).json({ error: 'このルームの招待コードが必要です。' });
+  }
 
   const id = crypto.randomUUID();
   const ownerToken = crypto.randomUUID();
@@ -374,6 +504,7 @@ app.post('/api/posts/:id/replies', async (req, res) => {
     rootId,
     username: input.username,
     ...(input.trip ? { trip: input.trip } : {}),
+    ...(rootPost.roomHash ? { roomHash: rootPost.roomHash } : {}),
     content: input.content,
     createdAt: Date.now(),
     ownerTokenHash: hashToken(ownerToken),
@@ -430,6 +561,9 @@ app.post('/api/posts/:id/like', async (req, res) => {
   if (!post) {
     return res.status(404).json({ error: '投稿が見つかりません。' });
   }
+  if (!canAccessPost(post, req)) {
+    return res.status(403).json({ error: 'このルームの招待コードが必要です。' });
+  }
   const [likes, shares] = await Promise.all([
     redis.hincrby(LIKES_KEY, req.params.id, 1),
     redis.hget(SHARES_KEY, req.params.id),
@@ -442,6 +576,9 @@ app.post('/api/posts/:id/report', async (req, res) => {
   const post = await redis.hget(POSTS_KEY, req.params.id);
   if (!post) {
     return res.status(404).json({ error: '投稿が見つかりません。' });
+  }
+  if (!canAccessPost(post, req)) {
+    return res.status(403).json({ error: 'このルームの招待コードが必要です。' });
   }
   const count = await redis.hincrby(REPORTS_KEY, req.params.id, 1);
   if (count >= REPORT_HIDE_THRESHOLD && !post.hidden) {
@@ -457,6 +594,9 @@ app.delete('/api/posts/:id/like', async (req, res) => {
   if (!post) {
     return res.status(404).json({ error: '投稿が見つかりません。' });
   }
+  if (!canAccessPost(post, req)) {
+    return res.status(403).json({ error: 'このルームの招待コードが必要です。' });
+  }
   let likes = await redis.hincrby(LIKES_KEY, req.params.id, -1);
   if (likes < 0) {
     await redis.hset(LIKES_KEY, { [req.params.id]: 0 });
@@ -471,6 +611,9 @@ app.post('/api/posts/:id/share', async (req, res) => {
   const post = await redis.hget(POSTS_KEY, req.params.id);
   if (!post) {
     return res.status(404).json({ error: '投稿が見つかりません。' });
+  }
+  if (!canAccessPost(post, req)) {
+    return res.status(403).json({ error: 'このルームの招待コードが必要です。' });
   }
   const [shares, likes] = await Promise.all([
     redis.hincrby(SHARES_KEY, req.params.id, 1),
@@ -533,3 +676,5 @@ if (require.main === module) {
 }
 
 module.exports = app;
+// テストから純粋関数だけを検証できるようにする(Vercelはapp自体を使う)
+module.exports._test = { normalizeRoomCode, roomHashForCode, toPublicPost, ALLOWED_EVENTS };

@@ -1145,3 +1145,178 @@ button:disabled {
     transition: none !important;
   }
 }
+
+/* ---- マネタイズMVP: ルーム・記録・グループプラン ---- */
+.room-card,
+.stats-card,
+.pricing-card {
+  margin: 16px 16px 0;
+  padding: 16px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+
+.room-card-header,
+.stats-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.card-eyebrow {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: bold;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+
+.room-card h2,
+.stats-card h2,
+.pricing-card h2 {
+  margin: 0;
+  font-size: 19px;
+  line-height: 1.35;
+}
+
+.card-description {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--subtext);
+}
+
+.room-badge {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: bold;
+}
+
+.room-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.room-actions[hidden] {
+  display: none;
+}
+
+.secondary-button {
+  background: var(--bg);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  box-shadow: none;
+}
+
+.secondary-button:hover {
+  background: var(--accent-tint);
+}
+
+.room-forms {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.inline-form {
+  display: flex;
+  gap: 8px;
+}
+
+.inline-form input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 9px 14px;
+  font-size: 14px;
+  font-family: inherit;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.inline-form input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+
+.inline-form button {
+  flex-shrink: 0;
+  padding-inline: 16px;
+  font-size: 14px;
+}
+
+.room-message {
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--accent);
+}
+
+.stats-card {
+  align-items: center;
+}
+
+.stats-card #streak-count {
+  color: var(--accent);
+  font-size: 28px;
+}
+
+#share-card-button {
+  flex-shrink: 0;
+  font-size: 14px;
+  padding-inline: 16px;
+}
+
+.pricing-card {
+  margin-bottom: 8px;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: linear-gradient(135deg, var(--card-bg), var(--accent-tint));
+}
+
+.pricing-price {
+  margin: 8px 0 0;
+  font-size: 24px;
+  font-weight: 900;
+  color: var(--accent);
+}
+
+.pricing-price span {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: normal;
+  color: var(--subtext);
+}
+
+#pricing-interest {
+  margin-top: 14px;
+}
+
+@media (max-width: 520px) {
+  .inline-form {
+    flex-direction: column;
+  }
+
+  .inline-form button {
+    width: 100%;
+  }
+
+  .stats-card {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  #share-card-button {
+    width: 100%;
+  }
+}
