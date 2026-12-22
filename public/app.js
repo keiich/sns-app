@@ -36,12 +36,276 @@ const topicTitleEl = document.getElementById('topic-title');
 const archiveNotice = document.getElementById('archive-notice');
 const prevDayLink = document.getElementById('prev-day');
 const nextDayLink = document.getElementById('next-day');
+const roomTitle = document.getElementById('room-title');
+const roomDescription = document.getElementById('room-description');
+const roomBadge = document.getElementById('room-badge');
+const roomActions = document.getElementById('room-actions');
+const roomMessage = document.getElementById('room-message');
+const createRoomForm = document.getElementById('create-room-form');
+const joinRoomForm = document.getElementById('join-room-form');
+const roomNameInput = document.getElementById('room-name-input');
+const roomCodeInput = document.getElementById('room-code-input');
+const copyInviteButton = document.getElementById('copy-invite');
+const leaveRoomButton = document.getElementById('leave-room');
+const streakCountEl = document.getElementById('streak-count');
+const statsSummaryEl = document.getElementById('stats-summary');
+const shareCardButton = document.getElementById('share-card-button');
+const pricingInterestButton = document.getElementById('pricing-interest');
+const pricingMessage = document.getElementById('pricing-message');
 
 const MAX_CONTENT_LENGTH = 280;
 const MY_POST_TOKENS_KEY = 'sns-app:myPostTokens';
 const LIKED_POST_IDS_KEY = 'sns-app:likedPostIds';
 const USERNAME_KEY = 'sns-app:username';
 const AUTO_REFRESH_INTERVAL_MS = 30000;
+const ROOM_KEY = 'sns-app:room';
+const DAILY_STATS_KEY = 'sns-app:dailyStats';
+const PRICING_INTEREST_KEY = 'sns-app:pricingInterest';
+let currentRoom = null;
+
+function trackEvent(event) {
+  fetch('/api/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ event }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
+function roomHeaders() {
+  return currentRoom ? { 'X-Room-Code': currentRoom.code } : {};
+}
+
+function showRoomMessage(message) {
+  roomMessage.textContent = message;
+  roomMessage.hidden = !message;
+}
+
+function extractRoomCode(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  try {
+    const url = new URL(value);
+    return url.searchParams.get('room') || '';
+  } catch (err) {
+    return value;
+  }
+}
+
+function saveCurrentRoom(room) {
+  currentRoom = room;
+  if (room) {
+    localStorage.setItem(ROOM_KEY, JSON.stringify(room));
+  } else {
+    localStorage.removeItem(ROOM_KEY);
+  }
+  renderRoomCard();
+}
+
+function renderRoomCard() {
+  if (currentRoom) {
+    roomTitle.textContent = currentRoom.name;
+    roomDescription.textContent = '招待リンクを知っている仲間だけが見られるルームです。';
+    roomBadge.textContent = '招待制';
+    roomActions.hidden = false;
+  } else {
+    roomTitle.textContent = '公開フィード';
+    roomDescription.textContent = 'ゼミ・勉強会・朝活など、招待した仲間だけのルームも作れます。';
+    roomBadge.textContent = '公開中';
+    roomActions.hidden = true;
+  }
+}
+
+function updateRoomUrl() {
+  const url = new URL(location.href);
+  if (currentRoom) {
+    url.searchParams.set('room', currentRoom.code);
+  } else {
+    url.searchParams.delete('room');
+  }
+  url.searchParams.delete('date');
+  url.searchParams.delete('post');
+  history.replaceState(null, '', url);
+}
+
+async function enterRoom(code, { joined = false } = {}) {
+  const normalized = extractRoomCode(code);
+  if (!normalized) throw new Error('招待コードを入力してください。');
+  const res = await fetch(`/api/rooms/${encodeURIComponent(normalized)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'ルームに入れませんでした。');
+  saveCurrentRoom({ code: normalized, name: data.name });
+  updateRoomUrl();
+  if (joined) trackEvent('room_joined');
+  await loadPosts(true);
+}
+
+async function initRoom() {
+  const params = new URLSearchParams(location.search);
+  const codeFromUrl = params.get('room');
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(ROOM_KEY) || 'null');
+  } catch (err) {
+    saved = null;
+  }
+  const code = codeFromUrl || (saved && saved.code);
+  if (!code) {
+    renderRoomCard();
+    return;
+  }
+  try {
+    await enterRoom(code, { joined: Boolean(codeFromUrl && (!saved || saved.code !== codeFromUrl)) });
+  } catch (err) {
+    saveCurrentRoom(null);
+    updateRoomUrl();
+    showRoomMessage(err.message);
+  }
+}
+
+// ---- 端末内の連続記録・週間レポート(アカウントなしでも続ける理由を作る) ----
+function getDailyStats() {
+  try {
+    return JSON.parse(localStorage.getItem(DAILY_STATS_KEY) || '{}');
+  } catch (err) {
+    return {};
+  }
+}
+
+function saveDailyStats(stats) {
+  localStorage.setItem(DAILY_STATS_KEY, JSON.stringify(stats));
+}
+
+function ensureTodayStats(stats) {
+  const today = jstToday();
+  if (!stats[today]) stats[today] = { posts: 0, declared: 0, done: 0 };
+  return stats[today];
+}
+
+function recordDeclaration(taskCount) {
+  const stats = getDailyStats();
+  const today = ensureTodayStats(stats);
+  today.posts += 1;
+  today.declared += taskCount;
+  saveDailyStats(stats);
+  renderStats();
+}
+
+function recordTaskToggle(nowDone) {
+  const stats = getDailyStats();
+  const today = ensureTodayStats(stats);
+  today.done = Math.max(0, Math.min(today.declared || 0, (today.done || 0) + (nowDone ? 1 : -1)));
+  saveDailyStats(stats);
+  renderStats();
+}
+
+function calculateStreak(stats) {
+  let streak = 0;
+  let cursor = jstToday();
+  // 今日まだ宣言していなくても、昨日までの連続は切れた扱いにしない
+  if (!stats[cursor] || !stats[cursor].posts) cursor = shiftDate(cursor, -1);
+  while (stats[cursor] && stats[cursor].posts > 0) {
+    streak += 1;
+    cursor = shiftDate(cursor, -1);
+  }
+  return streak;
+}
+
+function renderStats() {
+  const stats = getDailyStats();
+  const streak = calculateStreak(stats);
+  let declared = 0;
+  let done = 0;
+  for (let i = 0; i < 7; i += 1) {
+    const day = stats[shiftDate(jstToday(), -i)];
+    if (day) {
+      declared += day.declared || 0;
+      done += day.done || 0;
+    }
+  }
+  const rate = declared > 0 ? Math.round((done / declared) * 100) : 0;
+  streakCountEl.textContent = String(streak);
+  statsSummaryEl.textContent = declared > 0
+    ? `直近7日で${declared}個宣言して${done}個達成（達成率${rate}%）。`
+    : '今日宣言すると、ここに記録が育ちます。';
+  return { streak, declared, done, rate };
+}
+
+function wrapCanvasText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
+  const chars = [...text];
+  let line = '';
+  let lines = 0;
+  for (const char of chars) {
+    const next = line + char;
+    if (ctx.measureText(next).width > maxWidth && line) {
+      ctx.fillText(line, x, y + lines * lineHeight);
+      lines += 1;
+      line = char;
+      if (lines >= maxLines) return y + lines * lineHeight;
+    } else {
+      line = next;
+    }
+  }
+  if (line && lines < maxLines) {
+    ctx.fillText(line, x, y + lines * lineHeight);
+    lines += 1;
+  }
+  return y + lines * lineHeight;
+}
+
+async function createShareCard() {
+  const { streak, declared, done, rate } = renderStats();
+  const ownAllDone = [...postList.querySelectorAll('.post-item.all-done')].find((item) =>
+    item.querySelector('.task-check:not([disabled])')
+  );
+  const tasks = ownAllDone
+    ? [...ownAllDone.querySelectorAll('.task-text')].map((el) => el.textContent)
+    : [];
+  const canvas = document.createElement('canvas');
+  canvas.width = 1200;
+  canvas.height = 630;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createLinearGradient(0, 0, 1200, 630);
+  gradient.addColorStop(0, '#16a34a');
+  gradient.addColorStop(1, '#0f766e');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 1200, 630);
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.beginPath();
+  ctx.arc(1040, 70, 230, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 54px sans-serif';
+  ctx.fillText(tasks.length ? '今日、全部達成！' : '今日もみんたつ！', 72, 112);
+  ctx.font = '700 34px sans-serif';
+  ctx.fillText(`${streak}日連続宣言中`, 72, 176);
+  ctx.font = '400 28px sans-serif';
+  ctx.fillText(declared ? `直近7日の達成率 ${rate}%（${done}/${declared}）` : 'みんなで達成するSNS「みんたつ」', 72, 228);
+
+  let y = 310;
+  ctx.font = '700 34px sans-serif';
+  for (const task of tasks.slice(0, 4)) {
+    y = wrapCanvasText(ctx, `✅ ${task}`, 72, y, 1050, 46, 2) + 14;
+    if (y > 540) break;
+  }
+  ctx.font = '700 28px sans-serif';
+  ctx.fillText(currentRoom ? `${currentRoom.name}で宣言中` : 'みんたつで今日の宣言をしよう', 72, 578);
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) return;
+  trackEvent('share_card_created');
+  const file = new File([blob], 'mintatsu-achievement.png', { type: 'image/png' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    await navigator.share({ title: 'みんたつ達成カード', text: '今日もみんたつ！', files: [file] }).catch(() => {});
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'mintatsu-achievement.png';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 function getSavedUsername() {
   return localStorage.getItem(USERNAME_KEY) || '';
@@ -276,7 +540,11 @@ function renderPosts(posts, animate = false) {
   if (posts.length === 0) {
     // マスコットは直下のフッターに常駐しているので、空状態はテキストのみにする
     postList.innerHTML = `<li class="empty-state">${
-      currentIsToday ? 'まだ宣言がありません。今日みんなで達成したいことを最初に宣言しよう！' : 'この日の宣言はありません。'
+      currentIsToday
+        ? currentRoom
+          ? 'まだ宣言がありません。このルームで最初の宣言をしよう！'
+          : 'まだ宣言がありません。今日みんなで達成したいことを最初に宣言しよう！'
+        : 'この日の宣言はありません。'
     }</li>`;
     return;
   }
@@ -368,11 +636,16 @@ function renderTopic(data) {
   currentIsToday = data.isToday;
   // 日付とタイトルを別の行に分け、画面幅による中途半端な折り返しをなくす
   topicDateEl.textContent = data.isToday ? `${formatTopicDate(data.date)}（今日）` : formatTopicDate(data.date);
-  topicTitleEl.textContent = data.isToday ? '今日のみんなの達成宣言' : 'みんなの達成宣言';
+  const roomName = data.room ? data.room.name : currentRoom && currentRoom.name;
+  topicTitleEl.textContent = roomName
+    ? `${roomName}の達成宣言`
+    : data.isToday ? '今日のみんなの達成宣言' : 'みんなの達成宣言';
 
-  prevDayLink.href = `/?date=${shiftDate(data.date, -1)}`;
+  const roomQuery = currentRoom ? `&room=${encodeURIComponent(currentRoom.code)}` : '';
+  prevDayLink.href = `/?date=${shiftDate(data.date, -1)}${roomQuery}`;
   const next = shiftDate(data.date, 1);
-  nextDayLink.href = next >= jstToday() ? '/' : `/?date=${next}`;
+  nextDayLink.href = next >= jstToday() ? `/${currentRoom ? `?room=${encodeURIComponent(currentRoom.code)}` : ''}` : `/?date=${next}${roomQuery}`;
+  archiveNotice.querySelector('a').href = currentRoom ? `/?room=${encodeURIComponent(currentRoom.code)}` : '/';
   nextDayLink.hidden = data.isToday;
 
   archiveNotice.hidden = data.isToday;
@@ -394,7 +667,11 @@ function focusSharedPost() {
 }
 
 async function loadPosts(animate = false) {
-  const res = await fetch(`/api/posts${viewDate ? `?date=${encodeURIComponent(viewDate)}` : ''}`);
+  const params = new URLSearchParams();
+  if (viewDate) params.set('date', viewDate);
+  if (currentRoom) params.set('room', currentRoom.code);
+  const query = params.toString();
+  const res = await fetch(`/api/posts${query ? `?${query}` : ''}`);
   const data = await res.json();
   renderTopic(data);
   renderPosts(data.posts, animate);
@@ -436,7 +713,7 @@ postForm.addEventListener('submit', async (event) => {
     const res = await fetch('/api/posts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, content }),
+      body: JSON.stringify({ username, content, ...(currentRoom ? { roomCode: currentRoom.code } : {}) }),
     });
 
     const data = await res.json();
@@ -448,6 +725,7 @@ postForm.addEventListener('submit', async (event) => {
 
     addMyPostToken(data.id, data.ownerToken);
     saveUsername(username);
+    recordDeclaration(Array.isArray(data.tasks) ? data.tasks.length : 0);
     contentInput.value = '';
     charCount.textContent = `0 / ${MAX_CONTENT_LENGTH}`;
     await loadPosts();
@@ -488,8 +766,10 @@ postList.addEventListener('click', async (event) => {
         body: JSON.stringify({ done: nowDone }),
       });
       if (!res.ok) throw new Error('toggle failed');
+      if (currentIsToday) recordTaskToggle(nowDone);
       // 最後の1つを押して全達成になった瞬間だけ、盛大に祝う
       if (!wasAllDone && targetItem.classList.contains('all-done')) {
+        trackEvent('all_done');
         celebrate();
       }
     } catch (err) {
@@ -525,13 +805,15 @@ postList.addEventListener('click', async (event) => {
     delete form.dataset.replyTo;
     form.querySelector('.replying-to').hidden = true;
   } else if (action === 'share') {
-    const shareUrl = `${location.origin}/post/${id}`;
+    const shareUrl = currentRoom
+      ? `${location.origin}/?room=${encodeURIComponent(currentRoom.code)}`
+      : `${location.origin}/post/${id}`;
     const newCount = Number(button.querySelector('.share-count')?.textContent || 0) + 1;
     let shared = false;
     if (navigator.share) {
       // モバイルではOSの共有シート(Xアプリなどに直接渡せる)を優先する
       try {
-        await navigator.share({ title: 'みんたつ', url: shareUrl });
+        await navigator.share({ title: currentRoom ? `${currentRoom.name}｜みんたつ` : 'みんたつ', text: currentRoom ? '一緒に今日の宣言をしよう！' : undefined, url: shareUrl });
         shared = true;
         button.innerHTML = shareButtonHtml(newCount);
       } catch (err) {
@@ -552,13 +834,13 @@ postList.addEventListener('click', async (event) => {
     }
     if (shared) {
       // 表示は先に更新済みなので、カウントの記録は裏で送るだけでよい
-      fetch(`/api/posts/${id}/share`, { method: 'POST' }).catch(() => {});
+      fetch(`/api/posts/${id}/share`, { method: 'POST', headers: roomHeaders() }).catch(() => {});
     }
   } else if (action === 'report') {
     if (!confirm('この投稿を不適切な内容として通報しますか？')) return;
     button.disabled = true;
     try {
-      const res = await fetch(`/api/posts/${id}/report`, { method: 'POST' });
+      const res = await fetch(`/api/posts/${id}/report`, { method: 'POST', headers: roomHeaders() });
       if (!res.ok) throw new Error('report failed');
       addReportedId(id);
       button.title = '通報済み';
@@ -592,7 +874,7 @@ postList.addEventListener('click', async (event) => {
     }
 
     try {
-      const res = await fetch(`/api/posts/${id}/like`, { method: wasLiked ? 'DELETE' : 'POST' });
+      const res = await fetch(`/api/posts/${id}/like`, { method: wasLiked ? 'DELETE' : 'POST', headers: roomHeaders() });
       if (!res.ok) throw new Error('like toggle failed');
     } catch (err) {
       // 巻き戻し
@@ -712,7 +994,7 @@ postList.addEventListener('submit', async (event) => {
     const res = await fetch(`/api/posts/${postId}/replies`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, content }),
+      body: JSON.stringify({ username, content, ...(currentRoom ? { roomCode: currentRoom.code } : {}) }),
     });
 
     const data = await res.json();
@@ -822,9 +1104,88 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+createRoomForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  showRoomMessage('');
+  const submitButton = createRoomForm.querySelector('button[type="submit"]');
+  submitButton.disabled = true;
+  try {
+    const res = await fetch('/api/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: roomNameInput.value }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'ルームを作れませんでした。');
+    roomNameInput.value = '';
+    await enterRoom(data.code);
+    showRoomMessage('ルームを作りました。招待リンクを仲間に送ってください。');
+  } catch (err) {
+    showRoomMessage(err.message);
+  } finally {
+    submitButton.disabled = false;
+  }
+});
+
+joinRoomForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  showRoomMessage('');
+  try {
+    await enterRoom(roomCodeInput.value, { joined: true });
+    roomCodeInput.value = '';
+    showRoomMessage('ルームに参加しました。');
+  } catch (err) {
+    showRoomMessage(err.message);
+  }
+});
+
+copyInviteButton.addEventListener('click', async () => {
+  if (!currentRoom) return;
+  const inviteUrl = `${location.origin}/?room=${encodeURIComponent(currentRoom.code)}`;
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: `${currentRoom.name}｜みんたつ`, text: '一緒に今日の宣言をしよう！', url: inviteUrl });
+    } else {
+      await navigator.clipboard.writeText(inviteUrl);
+      showRoomMessage('招待リンクをコピーしました。');
+    }
+  } catch (err) {
+    // 共有シートのキャンセルはエラー扱いしない
+  }
+});
+
+leaveRoomButton.addEventListener('click', async () => {
+  saveCurrentRoom(null);
+  updateRoomUrl();
+  showRoomMessage('');
+  await loadPosts(true);
+});
+
+shareCardButton.addEventListener('click', () => {
+  createShareCard().catch(() => showRoomMessage('達成カードを作れませんでした。'));
+});
+
+if (localStorage.getItem(PRICING_INTEREST_KEY) === '1') {
+  pricingInterestButton.disabled = true;
+  pricingInterestButton.textContent = '興味ありを記録しました';
+}
+pricingInterestButton.addEventListener('click', () => {
+  trackEvent('pricing_interest');
+  localStorage.setItem(PRICING_INTEREST_KEY, '1');
+  pricingInterestButton.disabled = true;
+  pricingInterestButton.textContent = '興味ありを記録しました';
+  pricingMessage.textContent = 'ありがとうございます。グループ向け機能の優先順位に反映します。';
+  pricingMessage.hidden = false;
+});
+
+renderStats();
 usernameInput.value = getSavedUsername();
 lastProcessedSecret = getTripSecret();
-updateMyTrip().finally(() => loadPosts(true));
+updateMyTrip()
+  .then(() => initRoom())
+  .finally(() => {
+    if (!currentRoom) loadPosts(true);
+  });
 
 // 一定間隔でタイムラインを自動更新する。
 // 返信フォームを開いている(入力中かもしれない)間と、タブが非表示の間は書き換えない。
